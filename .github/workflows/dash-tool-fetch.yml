@@ -1,0 +1,78 @@
+name: dash-tool-fetch
+
+# Captures one real JSON response from a Dash data tool and commits it to
+# dash-outputs/. Coding-agent sandboxes can't reach the dashtools host, so we
+# fetch the sample here. Run via Actions -> dash-tool-fetch -> Run workflow.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tool:
+        description: "Dash tool name (get_concalls | get_annual_reports | get_credit_rating)"
+        required: true
+        type: string
+      ticker:
+        description: "Ticker symbol (e.g. RELIANCE)"
+        required: true
+        type: string
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch Dash tool sample
+        env:
+          DASH_TOKEN: ${{ secrets.DASH_TOKEN }}
+          TOOL: ${{ inputs.tool }}
+          TICKER: ${{ inputs.ticker }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${DASH_TOKEN:-}" ]]; then
+            echo "::error::DASH_TOKEN repo secret is not set"
+            exit 1
+          fi
+          if [[ ! "$TOOL" =~ ^[a-z_]+$ ]]; then
+            echo "::error::Invalid tool name: $TOOL"
+            exit 1
+          fi
+
+          TICKERSLUG="$(echo "$TICKER" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')"
+          mkdir -p dash-outputs
+          OUT="dash-outputs/tool-${TOOL}-${TICKERSLUG}.json"
+
+          code=$(curl -s -o "$OUT" -w "%{http_code}" -X POST \
+            "https://screeer-tools.amazon-review-radar-489675.workers.dev/${TOOL}" \
+            -H "Authorization: Bearer ${DASH_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "{\"ticker\":\"${TICKER}\"}")
+
+          echo "HTTP $code"
+          echo "--- response body ---"
+          cat "$OUT" || true
+          echo
+
+          if [[ ! "$code" =~ ^2 ]]; then
+            echo "::error::Dash tool $TOOL returned HTTP $code"
+            exit 1
+          fi
+
+          echo "OUT_FILE=$OUT" >> "$GITHUB_ENV"
+
+      - name: Commit sample
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$OUT_FILE"
+          if git diff --staged --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "chore: capture Dash sample ${OUT_FILE}"
+            git push
+          fi
